@@ -39,8 +39,8 @@ except ImportError:
 
 # ---- CONFIG -------------------------------------------------------------
 FB_DEVICE = "/dev/fb0"
-WIDTH, HEIGHT = 320, 480   # portrait, panel rotated 90 degrees
-ROTATE = 0                 # leave at 0 if the overlay/kernel already rotates
+WIDTH, HEIGHT = 720, 1280   # portrait, panel rotated 90 degrees
+ROTATE = 180                 # leave at 0 if the overlay/kernel already rotates
 REFRESH_SECONDS = 2
 
 DISK_EXCLUDE_MOUNTS = ("/boot/firmware",)
@@ -57,8 +57,8 @@ TOUCH_DEVICE = None
 # If taps land in the wrong spot, try flipping these before touching
 # kernel-level calibration.
 TOUCH_SWAP_XY = False
-TOUCH_INVERT_X = False
-TOUCH_INVERT_Y = False
+TOUCH_INVERT_X = True
+TOUCH_INVERT_Y = True
 
 BG = (10, 12, 16)
 FG = (235, 235, 235)
@@ -67,6 +67,9 @@ ACCENT = (70, 160, 230)
 OK_GREEN = (70, 200, 120)
 BAD_RED = (225, 70, 70)
 WARN_YELLOW = (230, 180, 60)
+
+H_PAD = 16
+V_PAD = 6
 
 FONT_DIR = "/usr/share/fonts/truetype/dejavu/"
 try:
@@ -106,7 +109,7 @@ def push_frame(img: Image.Image):
     if ROTATE:
         img = img.rotate(ROTATE, expand=True)
     with open(FB_DEVICE, "wb") as fb:
-        fb.write(image_to_rgb565_bytes(img))
+        fb.write(img.tobytes("raw", "RGBA")) #image_to_rgb565_bytes(img))
 
 # ---- STAT COLLECTION -------------------------------------------------------
 
@@ -208,8 +211,8 @@ def worst_docker_status(containers):
     if not containers:
         return OK_GREEN, "NONE"
     worst = OK_GREEN
-    for _, status in containers:
-        #ignore any containers with this text because we don't care about them
+    for name, status in containers:
+        #ignore any containers with this text because we don't care about them  
         if name.find('ignore-status') >= 0:
             continue
         if status in RED_STATUSES:
@@ -335,67 +338,82 @@ def status_dot_color(status):
         return WARN_YELLOW
     return OK_GREEN
 
-# ---- PAGES ------------------------------------------------------------------
-
-def draw_home():
-    img = Image.new("RGB", (WIDTH, HEIGHT), BG)
-    d = ImageDraw.Draw(img)
-    pad = 16
-    bar_w = WIDTH - pad * 2
-    sec_h = 92
-    gap = 8
+#----- SECTIONS ---------------------------------------------------------------
+def draw_top_bar(d, x, y, width, height):
+    h_pad = 16
+    v_pad = 6
 
     time_text = time.strftime("%H:%M:%S")
-    d.text((pad, 6), time_text, font=F_SM, fill=DIM)
-    tw = d.textlength(time_text, font=F_SM)
+    d.text((x + h_pad, y + v_pad), time_text, font=F_MD, fill=DIM)
+    time_width = d.textlength(time_text, font=F_MD)
 
-    hostname = fit_text(d, socket.gethostname(), F_SM, WIDTH / 3)
-    hw = d.textlength(hostname, font=F_SM)
-    d.text((WIDTH - pad - hw, 6), hostname, font=F_SM, fill=DIM)
+    hostname = fit_text(d, socket.gethostname(), F_MD, width / 3)
+    hostname_width = d.textlength(hostname, font=F_MD)
+    d.text((x + width - h_pad - hostname_width, y + v_pad), hostname, font=F_MD, fill=DIM)
 
-    draw_net_status(d, pad + tw + 10, WIDTH - pad - hw - 10, 6)
-    
-    #d.text((pad, 6), time.strftime("%H:%M:%S"), font=F_SM, fill=DIM)
-    #hostname = socket.gethostname()
-    #hbbox = d.textbbox((0, 0), hostname, font=F_SM)
-    #hw = hbbox[2] - hbbox[0]
-    #d.text((WIDTH - pad - hw, 6), hostname, font=F_SM, fill=DIM)
+    draw_net_status(d, x + h_pad + time_width + 10, width - h_pad - hostname_width - 10, y + v_pad)
 
-    disks = get_disks()
-    rows = max(1, min(len(disks), MAX_DISK_ROWS))
-    sec_h = 92 if rows <= 2 else 72
-
-    y = 30
+def draw_cpu(d, x, y, width, height):
     cpu = psutil.cpu_percent(interval=None)
-    draw_stat_section(d, pad, y, bar_w, sec_h, "CPU", cpu, pct_color(cpu))
+    draw_stat_section(d, x + H_PAD, y + V_PAD, width - (H_PAD * 2), height - (V_PAD * 2), "CPU", cpu, pct_color(cpu))
 
-    y += sec_h + gap
+def draw_mem(d, x, y, width, height):
     mem = psutil.virtual_memory()
-    draw_stat_section(d, pad, y, bar_w, sec_h, "MEM", mem.percent, pct_color(mem.percent),
+    draw_stat_section(d, x + H_PAD, y + V_PAD, width - (H_PAD * 2), height - (V_PAD * 2), "MEM", mem.percent, pct_color(mem.percent),
                        extra_text=f"{human_bytes(mem.used)}/{human_bytes(mem.total)}")
 
-    y += sec_h + gap
-    disk_bottom = HOME_DOCKER_BUTTON[1] - 14
-    row_h = (disk_bottom - y - gap * (rows - 1)) / rows
+def draw_disks(d, x, y, width, height):
+    draw_height = height - (V_PAD * 2)
+
+    # GET DISK INFO
+    disks = get_disks()
+    disk_row_height = max(HEIGHT * 0.05, min(round(draw_height / len(disks)), HEIGHT * 0.10))
+
+    max_rows = len(disks) if disk_row_height * len(disks) < draw_height else round(draw_height / disk_row_height)
+
+    # DRAW DISKS
+    row_h = disk_row_height #(y - V_PAD * (rows - 1)) / rows
+    bar_w = WIDTH - (H_PAD * 2)
 
     if not disks:
-        d.rectangle([pad, y, pad + bar_w, disk_bottom], outline=DIM, width=2)
-        d.text((pad + 10, y + 8), "no disks found", font=F_MD, fill=DIM)
-    elif len(disks) == 1:
-        mp, usage = disks[0]
-        draw_stat_section(d, pad, y, bar_w, int(row_h), "DISK", usage.percent,
-                           pct_color(usage.percent),
-                           extra_text=f"{human_bytes(usage.used)}/{human_bytes(usage.total)}")
+        d.rectangle([H_PAD, y, H_PAD + bar_w, y + height], outline=DIM, width=2)
+        d.text((H_PAD + 10, y + 8), "no disks found", font=F_MD, fill=DIM)
+    #elif len(disks) == 1:
+    #    mp, usage = disks[0]
+    #    draw_stat_section(d, H_PAD, y, bar_w, int(row_h), "DISK", usage.percent,
+    #                       pct_color(usage.percent),
+    #                       extra_text=f"{human_bytes(usage.used)}/{human_bytes(usage.total)}")
     else:
-        if len(disks) > MAX_DISK_ROWS:
-            shown, hidden = disks[:MAX_DISK_ROWS - 1], len(disks) - (MAX_DISK_ROWS - 1)
+        if len(disks) > max_rows:
+          shown, hidden = disks[:max_rows - 1], len(disks) - (max_rows - 1)
         else:
             shown, hidden = disks, 0
         for i, (mp, usage) in enumerate(shown):
-            draw_disk_row(d, pad, int(y + i * (row_h + gap)), bar_w, int(row_h), mp, usage)
+            draw_disk_row(d, H_PAD, int(y + i * (row_h + V_PAD)), bar_w, int(row_h), mp, usage)
         if hidden:
-            hy = int(y + len(shown) * (row_h + gap))
-            d.text((pad + 10, hy + 4), f"+{hidden} more", font=F_SM, fill=DIM)
+            hy = int(y + len(shown) * (row_h + V_PAD))
+            d.text((H_PAD + 10, hy + 4), f"+{hidden} more", font=F_SM, fill=DIM)
+
+# ---- PAGES ------------------------------------------------------------------
+
+def draw_home():
+    img = Image.new("RGBA", (WIDTH, HEIGHT), BG)
+    d = ImageDraw.Draw(img)
+    h_pad = 16
+    v_pad = 6
+    bar_w = WIDTH - h_pad * 2
+    gap = 8
+
+    # DRAW TOP BAR
+    draw_top_bar(d, 0, 0, WIDTH, HEIGHT * 0.05)
+
+    draw_cpu(d, 0, HEIGHT * 0.05, WIDTH, HEIGHT * 0.10)
+
+    draw_mem(d, 0, HEIGHT * 0.15, WIDTH, HEIGHT * 0.10)
+
+    draw_disks(d, 0, HEIGHT * 0.25, WIDTH, HEIGHT * 0.50)
+
+    """
 
     # Docker status button — big, tappable, colored by worst state.
     containers = get_containers()
@@ -405,7 +423,7 @@ def draw_home():
     d.text((bx0 + 20, by0 + 18), "DOCKER", font=F_LG, fill=BG)
     d.text((bx0 + 20, by0 + 54), label, font=F_MD, fill=BG)
     d.text((bx0 + 20, by1 - 30), "tap for details \u2192", font=F_SM, fill=BG)
-
+    """
     return img
 
 
@@ -415,7 +433,7 @@ def draw_docker():
 
     bx0, by0, bx1, by1 = DOCKER_BACK_BUTTON
     d.rounded_rectangle([bx0, by0, bx1, by1], radius=10, outline=ACCENT, width=2)
-    d.text((bx0 + 14, by0 + 12), "< BACK", font=F_MD, fill=ACCENT)
+    d.text((bx0 + 14, by0 + 12), "\u2190 BACK", font=F_MD, fill=ACCENT)
 
     d.text((16, 74), "CONTAINERS", font=F_LG, fill=FG)
     d.line([(16, 108), (WIDTH - 16, 108)], fill=DIM)
