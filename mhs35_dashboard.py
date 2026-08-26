@@ -90,10 +90,19 @@ YELLOW_STATUSES = {"restarting", "paused", "created"}
 state_lock = threading.Lock()
 update_event = threading.Event()
 current_page = "home"   # "home" | "docker"
+current_modal = None
 
 # Button hit-regions as (x0, y0, x1, y1), defined once layout is fixed.
 HOME_DOCKER_BUTTON = (16, 336, WIDTH - 16, 466)
 DOCKER_BACK_BUTTON = (16, 16, 140, 60)
+
+# ---- TOUCH I/O ------------------------------------------------------------
+EVENT_LISTENERS = {}
+
+class TouchEventProperties:
+    def __init__(self, rect: [], handler: lambda: print("No handler provided")):
+        self.rect = rect
+        self.handler = handler
 
 # ---- FRAMEBUFFER I/O ------------------------------------------------------
 
@@ -326,6 +335,25 @@ def draw_stat_section(d, x0, y0, w, h, label, pct, color, extra_text=None):
         tw2, th2 = bbox2[2] - bbox2[0], bbox2[3] - bbox2[1]
         draw_shadow_text(d, (x1 - 10 - tw2, y1 - 8 - th2), extra_text, F_SM)
 
+def draw_container(d, x, y, width, height, name, status):
+    d.rounded_rectangle([x + 4, y, x + width - 4, y + height], radius=16, fill=(50, 50, 50))
+    d.ellipse([x + 16, y + 4, x + 30, y + 18], fill=status_dot_color(status))
+    text_length = d.textlength(name, font=F_LG)
+    char_length = d.textlength("a", font=F_LG)
+    num_chars = round((width - (H_PAD * 2)) / char_length - 1)
+    
+    #label = name if text_length < width - (H_PAD * 2) - 100 else name[:17] + "\u2026"
+    label = name if num_chars > len(name) else name[:num_chars] + "\u2026"
+    
+    #d.rounded_rectangle([x + width - 100, y, x + width, y + height], radius=16, fill=(0, 255, 0))
+    d.text((x + 40, y), label, font=F_LG, fill=FG)
+    d.text((x + 40, y + 22), status, font=F_MD, fill=DIM)
+
+    register_event(name, [x, y, x + width, y + height], lambda: set_modal(name, "some prompt", []))
+
+def set_modal(title, prompt, buttons):
+    global current_modal
+    current_modal = Modal(title=title, prompt=prompt, buttons=buttons)
 
 def pct_color(pct):
     return OK_GREEN if pct < 60 else WARN_YELLOW if pct < 85 else BAD_RED
@@ -365,9 +393,11 @@ def draw_mem(d, x, y, width, height):
 def draw_disks(d, x, y, width, height):
     draw_height = height - (V_PAD * 2)
 
+    min_height = HEIGHT * 0.05
+
     # GET DISK INFO
     disks = get_disks()
-    disk_row_height = max(HEIGHT * 0.05, min(round(draw_height / len(disks)), HEIGHT * 0.10))
+    disk_row_height = max(min_height, min(round(draw_height / len(disks)), HEIGHT * 0.10))
 
     max_rows = len(disks) if disk_row_height * len(disks) < draw_height else round(draw_height / disk_row_height)
 
@@ -378,31 +408,76 @@ def draw_disks(d, x, y, width, height):
     if not disks:
         d.rectangle([H_PAD, y, H_PAD + bar_w, y + height], outline=DIM, width=2)
         d.text((H_PAD + 10, y + 8), "no disks found", font=F_MD, fill=DIM)
-    #elif len(disks) == 1:
-    #    mp, usage = disks[0]
-    #    draw_stat_section(d, H_PAD, y, bar_w, int(row_h), "DISK", usage.percent,
-    #                       pct_color(usage.percent),
-    #                       extra_text=f"{human_bytes(usage.used)}/{human_bytes(usage.total)}")
     else:
         if len(disks) > max_rows:
           shown, hidden = disks[:max_rows - 1], len(disks) - (max_rows - 1)
         else:
             shown, hidden = disks, 0
         for i, (mp, usage) in enumerate(shown):
-            draw_disk_row(d, H_PAD, int(y + i * (row_h + V_PAD)), bar_w, int(row_h), mp, usage)
+            if row_h > min_height:
+                draw_stat_section(d, H_PAD, y, bar_w, int(row_h), mp, usage.percent,
+                    pct_color(usage.percent),
+                    extra_text=f"{human_bytes(usage.used)}/{human_bytes(usage.total)}")
+            else:
+                draw_disk_row(d, H_PAD, int(y + i * (row_h + V_PAD)), bar_w, int(row_h), mp, usage)
         if hidden:
             hy = int(y + len(shown) * (row_h + V_PAD))
             d.text((H_PAD + 10, hy + 4), f"+{hidden} more", font=F_SM, fill=DIM)
 
+def draw_docker(d, x, y, width, height):
+    #bx0, by0, bx1, by1 = DOCKER_BACK_BUTTON
+    #d.rounded_rectangle([bx0, by0, bx1, by1], radius=10, outline=ACCENT, width=2)
+    #d.text((bx0 + 14, by0 + 12), "\u2190 BACK", font=F_MD, fill=ACCENT)
+
+    d.text((x + H_PAD, y + 74), "CONTAINERS", font=F_LG, fill=FG)
+    d.line([(x + H_PAD, y + 108), (width - H_PAD, y + 108)], fill=DIM)
+
+    containers = get_containers()
+    cy = y + 122
+    row_h = 64
+    row_pad = 14
+
+    max_rows = round((height - 122) / (row_h + row_pad))
+    row_width = round(width/2)
+    
+    if containers is None:
+        d.text((x + 16, cy), "docker unavailable", font=F_LG, fill=BAD_RED)
+    elif not containers:
+        d.text((x + 16, cy), "no containers", font=F_LG, fill=DIM)
+    else:
+        row = 0
+        col = 0
+        for name, status in containers:
+            #if cy > y + height - row_h * 2:
+            #    d.text((x + 16, cy), "...", font=F_LG, fill=DIM)
+            #    break
+            draw_container(d, x + (row_width * col), cy + ((row_h + row_pad) * row), row_width, row_h, name, status)
+            row += 1
+
+            if row >= max_rows:
+                row = 0
+                col += 1
+
+def draw_modal(d):
+
+    x = round(WIDTH * 0.15)
+    y = round(HEIGHT * 0.25)
+    width = round(WIDTH * 0.7)
+    height = round(HEIGHT * 0.5)
+
+    d.rectangle([x, y, x + width, y + height], outline=DIM, width=2, fill=(25, 25, 25))
+    d.text([x + round(width / 2), y + 25], text=current_modal.title, anchor="ms", font=F_LG)
+
 # ---- PAGES ------------------------------------------------------------------
+class Modal:
+    def __init__(self, title: "", prompt: "", buttons: []):
+        self.title = title
+        self.prompt = prompt
+        self.buttons = buttons
 
 def draw_home():
     img = Image.new("RGBA", (WIDTH, HEIGHT), BG)
     d = ImageDraw.Draw(img)
-    h_pad = 16
-    v_pad = 6
-    bar_w = WIDTH - h_pad * 2
-    gap = 8
 
     # DRAW TOP BAR
     draw_top_bar(d, 0, 0, WIDTH, HEIGHT * 0.05)
@@ -411,7 +486,9 @@ def draw_home():
 
     draw_mem(d, 0, HEIGHT * 0.15, WIDTH, HEIGHT * 0.10)
 
-    draw_disks(d, 0, HEIGHT * 0.25, WIDTH, HEIGHT * 0.50)
+    draw_disks(d, 0, HEIGHT * 0.25, WIDTH, HEIGHT * 0.10)
+
+    draw_docker(d, 0, HEIGHT * 0.35, WIDTH, HEIGHT * 0.65)
 
     """
 
@@ -424,39 +501,13 @@ def draw_home():
     d.text((bx0 + 20, by0 + 54), label, font=F_MD, fill=BG)
     d.text((bx0 + 20, by1 - 30), "tap for details \u2192", font=F_SM, fill=BG)
     """
-    return img
-
-
-def draw_docker():
-    img = Image.new("RGB", (WIDTH, HEIGHT), BG)
-    d = ImageDraw.Draw(img)
-
-    bx0, by0, bx1, by1 = DOCKER_BACK_BUTTON
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=10, outline=ACCENT, width=2)
-    d.text((bx0 + 14, by0 + 12), "\u2190 BACK", font=F_MD, fill=ACCENT)
-
-    d.text((16, 74), "CONTAINERS", font=F_LG, fill=FG)
-    d.line([(16, 108), (WIDTH - 16, 108)], fill=DIM)
-
-    containers = get_containers()
-    cy = 122
-    row_h = 34
-    if containers is None:
-        d.text((16, cy), "docker unavailable", font=F_MD, fill=BAD_RED)
-    elif not containers:
-        d.text((16, cy), "no containers", font=F_MD, fill=DIM)
-    else:
-        for name, status in containers:
-            if cy > HEIGHT - row_h:
-                d.text((16, cy), "...", font=F_SM, fill=DIM)
-                break
-            d.ellipse([16, cy + 4, 30, cy + 18], fill=status_dot_color(status))
-            label = name if len(name) <= 18 else name[:17] + "\u2026"
-            d.text((40, cy), label, font=F_MD, fill=FG)
-            d.text((40, cy + 22), status, font=F_SM, fill=DIM)
-            cy += row_h + 14
+    
+    if current_modal:
+        print(f"Draw modal: {current_modal}")
+        draw_modal(d)
 
     return img
+
 
 # ---- TOUCH HANDLING ---------------------------------------------------------
 
@@ -479,6 +530,8 @@ def find_touch_device():
     print("No touch device found — touch input disabled.")
     return None
 
+def register_event(name, rect, handler):
+    EVENT_LISTENERS[name] = TouchEventProperties(rect=rect, handler=handler)
 
 def in_rect(px, py, rect):
     x0, y0, x1, y1 = rect
@@ -487,13 +540,23 @@ def in_rect(px, py, rect):
 
 def handle_tap(px, py):
     global current_page
+    global current_modal
+
     with state_lock:
-        if current_page == "home" and in_rect(px, py, HOME_DOCKER_BUTTON):
-            current_page = "docker"
-            update_event.set()
-        elif current_page == "docker" and in_rect(px, py, DOCKER_BACK_BUTTON):
-            current_page = "home"
-            update_event.set()
+        for event_name, properties in EVENT_LISTENERS.items():
+            if in_rect(px, py, properties.rect):
+                print(f"Button for event {event_name} pressed")
+                properties.handler() 
+                
+                update_event.set() 
+                break
+
+        #if current_page == "home" and in_rect(px, py, HOME_DOCKER_BUTTON):
+        #    current_page = "docker"
+        #    update_event.set()
+        #elif current_page == "docker" and in_rect(px, py, DOCKER_BACK_BUTTON):
+        #    current_page = "home"
+        #    update_event.set()
 
 
 def touch_loop():
