@@ -244,20 +244,24 @@ class Rect:
     def to_points(self, left_pad=0, top_pad=0, right_pad=0, bottom_pad=0):
         return [(self.x + left_pad, self.y + top_pad), (self.x + self.width - right_pad, self.y + top_pad), (self.x + self.width - right_pad, self.y + self.height - bottom_pad), (self.x + left_pad, self.y + self.height - bottom_pad)]
 
-    def to_triangle(self, left_pad=0, top_pad=0, right_pad=0, bottom_pad=0):
-        return [(self.x + left_pad, self.y + top_pad), (self.x + self.width - right_pad, round(self.y + self.height / 2)), (self.x + left_pad, self.y + self.height - bottom_pad)]
+    def draw_rectangle(self, d, fill="white", padding=(0,0,0,0)):
+        points = [self.x + padding[0], self.y + padding[1], self.x + self.width - padding[2], self.y + self.height - padding[3]]
+        d.rectangle(points, fill=fill)
 
-    def to_refresh(self, left_pad=0, top_pad=0, right_pad=0, bottom_pad=0):
-        return 
+    def draw_triangle(self, d, fill="white", padding=(0,0,0,0)):
+        triangle_points = [(self.x + padding[0], self.y + padding[1]), (self.x + self.width - padding[2], round(self.y + self.height / 2)), (self.x + padding[0], self.y + self.height - padding[3])]
+        d.polygon(triangle_points, fill=fill)
 
-    def draw_refresh(self, d, padding=(0,0,0,0)):
+    def draw_refresh(self, d, fill="white", padding=(0,0,0,0)):
+        arc_width = 5
+        arrow_height = 10
         # Define bounding box for the circular arc
         arc_box = [(self.x + padding[0], self.y + padding[1]), (self.x + self.width - padding[2], self.y + self.height - padding[3])]
         # Draw a partial circle (0 to 270 degrees)
-        d.arc(arc_box, start=0, end=270, fill="white", width=2)
+        d.arc(arc_box, start=0, end=270, fill=fill, width=arc_width)
         # Define points for the arrow triangle at the end of the arc
-        arrow_points = [(self.x + self.width - padding[2] - 4, self.y + (self.height / 2)), (self.x + self.width - padding[2], self.y + (self.height / 2) - 6), (self.x + self.width - padding[2] + 4, self.y + (self.height / 2))]
-        d.polygon(arrow_points, fill="white")
+        arrow_points = [(self.x + self.width - padding[2] - (arc_width * 2), self.y + (self.height / 2)), (self.x + self.width - padding[2] - round(arc_width / 2), self.y + (self.height / 2) - arrow_height), (self.x + self.width - padding[2] + arc_width, self.y + (self.height / 2))]
+        d.polygon(arrow_points, fill=fill)
 
 def fit_text(d, text, font, max_w, keep="left"):
     """Truncate with an ellipsis so text fits in max_w. keep='right'
@@ -381,11 +385,10 @@ def draw_container(d, x, y, width, height, name, status, container):
     d.text((x + 40, y), label, font=F_LG, fill=FG)
     d.text((x + 40, y + 25), status, font=F_MD, fill=DIM)
 
-    # Restart Button
-    
+    # Restart Button 
     restart_button_rect = Rect(label_width, y, button_size, button_size)
     d.rounded_rectangle(restart_button_rect.to_array(V_PAD, V_PAD, V_PAD, V_PAD), radius=16, fill=(100, 100, 100))
-    restart_button_rect.draw_refresh(d, (16, 16, 16, 16))
+    restart_button_rect.draw_refresh(d, padding=(16, 16, 16, 16))
     register_event(f"{container.name}_restart", restart_button_rect.to_array(), lambda: container.restart())
     # Stop/Start Button
     start_stop_button_rect = Rect(x + label_width + button_size, y, button_size, button_size)
@@ -394,11 +397,13 @@ def draw_container(d, x, y, width, height, name, status, container):
     stop_start_func = lambda: container.start()
 
     if status == "running":
-        d.polygon(start_stop_button_rect.to_points(16, 16, 16, 16), fill=(0, 0, 255))
+        start_stop_button_rect.draw_rectangle(d, fill=(38, 38, 220), padding=(16, 16, 16, 16))
+        #d.polygon(start_stop_button_rect.to_points(16, 16, 16, 16), fill=(0, 0, 255))
 
         stop_start_func = lambda: container.stop()
     else:
-        d.polygon(start_stop_button_rect.to_triangle(16, 16, 16, 16), fill="green")
+        start_stop_button_rect.draw_triangle(d, fill=(74, 163, 22), padding=(16, 16, 16, 16))
+        #d.polygon(start_stop_button_rect.to_triangle(16, 16, 16, 16), fill="green")
 
     register_event(f"{container.name}_stop_start", start_stop_button_rect.to_array(), stop_start_func)
     #register_event(name, [x, y, x + width, y + height], lambda: set_modal(name, "some prompt", []))
