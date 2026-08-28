@@ -386,7 +386,7 @@ def draw_container(d, x, y, width, height, name, status, container):
     d.text((x + 40, y + 25), status, font=F_MD, fill=DIM)
 
     # Restart Button 
-    restart_button_rect = Rect(label_width, y, button_size, button_size)
+    restart_button_rect = Rect(x + label_width, y, button_size, button_size)
     d.rounded_rectangle(restart_button_rect.to_array(V_PAD, V_PAD, V_PAD, V_PAD), radius=16, fill=(100, 100, 100))
     restart_button_rect.draw_refresh(d, padding=(16, 16, 16, 16))
     register_event(f"{container.name}_restart", restart_button_rect.to_array(), lambda: container.restart())
