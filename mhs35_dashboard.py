@@ -208,7 +208,7 @@ def get_containers():
     if _docker_client is None:
         return None
     try:
-        return sorted((c.name, c.status) for c in _docker_client.containers.list(all=True))
+        return sorted((c.name, c.status, c) for c in _docker_client.containers.list(all=True))
     except Exception:
         return None
 
@@ -220,7 +220,7 @@ def worst_docker_status(containers):
     if not containers:
         return OK_GREEN, "NONE"
     worst = OK_GREEN
-    for name, status in containers:
+    for name, status, _ in containers:
         #ignore any containers with this text because we don't care about them  
         if name.find('ignore-status') >= 0:
             continue
@@ -231,6 +231,33 @@ def worst_docker_status(containers):
     return (worst, "WARN" if worst == WARN_YELLOW else "OK")
 
 # ---- DRAWING HELPERS --------------------------------------------------------
+class Rect:
+    def __init__(self, x, y, width, height):
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+
+    def to_array(self, left_pad=0, top_pad=0, right_pad=0, bottom_pad=0):
+        return [self.x + left_pad, self.y + top_pad, self.x + self.width - right_pad, self.y + self.height - bottom_pad]
+
+    def to_points(self, left_pad=0, top_pad=0, right_pad=0, bottom_pad=0):
+        return [(self.x + left_pad, self.y + top_pad), (self.x + self.width - right_pad, self.y + top_pad), (self.x + self.width - right_pad, self.y + self.height - bottom_pad), (self.x + left_pad, self.y + self.height - bottom_pad)]
+
+    def to_triangle(self, left_pad=0, top_pad=0, right_pad=0, bottom_pad=0):
+        return [(self.x + left_pad, self.y + top_pad), (self.x + self.width - right_pad, round(self.y + self.height / 2)), (self.x + left_pad, self.y + self.height - bottom_pad)]
+
+    def to_refresh(self, left_pad=0, top_pad=0, right_pad=0, bottom_pad=0):
+        return 
+
+    def draw_refresh(self, d, padding=(0,0,0,0)):
+        # Define bounding box for the circular arc
+        arc_box = [(self.x + padding[0], self.y + padding[1]), (self.x + self.width - padding[2], self.y + self.height - padding[3])]
+        # Draw a partial circle (0 to 270 degrees)
+        d.arc(arc_box, start=0, end=270, fill="white", width=2)
+        # Define points for the arrow triangle at the end of the arc
+        arrow_points = [(self.x + self.width - padding[2] - 4, self.y + (self.height / 2)), (self.x + self.width - padding[2], self.y + (self.height / 2) - 6), (self.x + self.width - padding[2] + 4, self.y + (self.height / 2))]
+        d.polygon(arrow_points, fill="white")
 
 def fit_text(d, text, font, max_w, keep="left"):
     """Truncate with an ellipsis so text fits in max_w. keep='right'
@@ -335,21 +362,46 @@ def draw_stat_section(d, x0, y0, w, h, label, pct, color, extra_text=None):
         tw2, th2 = bbox2[2] - bbox2[0], bbox2[3] - bbox2[1]
         draw_shadow_text(d, (x1 - 10 - tw2, y1 - 8 - th2), extra_text, F_SM)
 
-def draw_container(d, x, y, width, height, name, status):
+def draw_container(d, x, y, width, height, name, status, container):
     d.rounded_rectangle([x + 4, y, x + width - 4, y + height], radius=16, fill=(50, 50, 50))
     d.ellipse([x + 16, y + 4, x + 30, y + 18], fill=status_dot_color(status))
+    
+    button_size = height
+    button_area_width = button_size * 2
+
+    label_width = width - button_area_width
     text_length = d.textlength(name, font=F_LG)
     char_length = d.textlength("a", font=F_LG)
-    num_chars = round((width - (H_PAD * 2)) / char_length - 1)
+    num_chars = round(((label_width - (H_PAD * 2)) / char_length) - 1)
     
     #label = name if text_length < width - (H_PAD * 2) - 100 else name[:17] + "\u2026"
     label = name if num_chars > len(name) else name[:num_chars] + "\u2026"
     
     #d.rounded_rectangle([x + width - 100, y, x + width, y + height], radius=16, fill=(0, 255, 0))
     d.text((x + 40, y), label, font=F_LG, fill=FG)
-    d.text((x + 40, y + 22), status, font=F_MD, fill=DIM)
+    d.text((x + 40, y + 25), status, font=F_MD, fill=DIM)
 
-    register_event(name, [x, y, x + width, y + height], lambda: set_modal(name, "some prompt", []))
+    # Restart Button
+    
+    restart_button_rect = Rect(label_width, y, button_size, button_size)
+    d.rounded_rectangle(restart_button_rect.to_array(V_PAD, V_PAD, V_PAD, V_PAD), radius=16, fill=(100, 100, 100))
+    restart_button_rect.draw_refresh(d, (16, 16, 16, 16))
+    register_event(f"{container.name}_restart", restart_button_rect.to_array(), lambda: container.restart())
+    # Stop/Start Button
+    start_stop_button_rect = Rect(x + label_width + button_size, y, button_size, button_size)
+    d.rounded_rectangle(start_stop_button_rect.to_array(V_PAD, V_PAD, V_PAD, V_PAD), radius=16, fill=(100, 100, 100, 25))
+    
+    stop_start_func = lambda: container.start()
+
+    if status == "running":
+        d.polygon(start_stop_button_rect.to_points(16, 16, 16, 16), fill=(0, 0, 255))
+
+        stop_start_func = lambda: container.stop()
+    else:
+        d.polygon(start_stop_button_rect.to_triangle(16, 16, 16, 16), fill="green")
+
+    register_event(f"{container.name}_stop_start", start_stop_button_rect.to_array(), stop_start_func)
+    #register_event(name, [x, y, x + width, y + height], lambda: set_modal(name, "some prompt", []))
 
 def set_modal(title, prompt, buttons):
     global current_modal
@@ -447,11 +499,11 @@ def draw_docker(d, x, y, width, height):
     else:
         row = 0
         col = 0
-        for name, status in containers:
+        for name, status, container in containers:
             #if cy > y + height - row_h * 2:
             #    d.text((x + 16, cy), "...", font=F_LG, fill=DIM)
             #    break
-            draw_container(d, x + (row_width * col), cy + ((row_h + row_pad) * row), row_width, row_h, name, status)
+            draw_container(d, x + (row_width * col), cy + ((row_h + row_pad) * row), row_width, row_h, name, status, container)
             row += 1
 
             if row >= max_rows:
@@ -534,6 +586,7 @@ def register_event(name, rect, handler):
     EVENT_LISTENERS[name] = TouchEventProperties(rect=rect, handler=handler)
 
 def in_rect(px, py, rect):
+    print(rect)
     x0, y0, x1, y1 = rect
     return x0 <= px <= x1 and y0 <= py <= y1
 
